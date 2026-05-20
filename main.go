@@ -36,14 +36,19 @@ func main() {
 	dir := flag.String("dir", "", "directory in which to create the beads repo")
 	host := flag.String("host", "", "dolt sql-server host (e.g. 127.0.0.1)")
 	port := flag.Int("port", 0, "dolt sql-server port")
+	n := flag.Int("n", 1, "number of issue+wisp tree-pair iterations to build")
 	flag.Parse()
 
-	tracef("main: dir=%q host=%q port=%d", *dir, *host, *port)
+	tracef("main: dir=%q host=%q port=%d n=%d", *dir, *host, *port, *n)
 
 	if *dir == "" || *host == "" || *port <= 0 {
 		flag.Usage()
 		tracef("main: missing required flags")
 		log.Fatal("--dir, --host, and --port are required")
+	}
+	if *n <= 0 {
+		tracef("main: invalid --n=%d", *n)
+		log.Fatalf("--n must be > 0, got %d", *n)
 	}
 
 	bd, err := exec.LookPath("bd")
@@ -72,16 +77,20 @@ func main() {
 	gofakeit.Seed(0) // 0 = random seed
 	fmt.Printf("Initialized beads repo at %s (dolt sql-server %s:%d)\n", absDir, *host, *port)
 
-	kind := "issue"
-	title := gofakeit.Sentence(8)
-	tracef("main: chose kind=%q title=%q", kind, title)
-	epicID, totals, err := buildEpicTree(bd, absDir, kind, title)
-	if err != nil {
-		tracef("main: buildEpicTree failed: %v (totals so far: %+v)", err, totals)
-		log.Fatalf("building epic tree: %v", err)
+	for iter := 1; iter <= *n; iter++ {
+		tracef("main: iteration %d/%d", iter, *n)
+		for _, kind := range []string{"issue", "wisp"} {
+			title := gofakeit.Sentence(8)
+			tracef("main: building tree iter=%d kind=%q title=%q", iter, kind, title)
+			epicID, totals, err := buildEpicTree(bd, absDir, kind, title)
+			if err != nil {
+				tracef("main: buildEpicTree(iter=%d, %s) failed: %v (totals so far: %+v)", iter, kind, err, totals)
+				log.Fatalf("iter %d: building %s epic tree: %v", iter, kind, err)
+			}
+			fmt.Printf("[iter %d/%d] Built %s-kind epic tree rooted at %s: %d children, %d grandchildren (%d beads total)\n",
+				iter, *n, kind, epicID, totals.children, totals.grandchildren, totals.beads)
+		}
 	}
-	fmt.Printf("Built %s-kind epic tree rooted at %s: %d children, %d grandchildren (%d beads total)\n",
-		kind, epicID, totals.children, totals.grandchildren, totals.beads)
 }
 
 type treeTotals struct {
