@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"flag"
 	"fmt"
 	"log"
@@ -15,8 +14,8 @@ import (
 )
 
 const (
-	numLabels   = 50
-	numComments = 100
+	numLabels   = 10
+	numComments = 10
 )
 
 // nonEpicTypes is the set of bd's built-in issue types excluding "epic".
@@ -29,52 +28,60 @@ var nonEpicTypes = map[string]struct{}{
 	"decision": {},
 }
 
+func tracef(format string, args ...any) {
+	fmt.Fprintf(os.Stderr, "DUSTIN: "+format+"\n", args...)
+}
+
 func main() {
 	dir := flag.String("dir", "", "directory in which to create the beads repo")
 	host := flag.String("host", "", "dolt sql-server host (e.g. 127.0.0.1)")
 	port := flag.Int("port", 0, "dolt sql-server port")
 	flag.Parse()
 
+	tracef("main: dir=%q host=%q port=%d", *dir, *host, *port)
+
 	if *dir == "" || *host == "" || *port <= 0 {
 		flag.Usage()
+		tracef("main: missing required flags")
 		log.Fatal("--dir, --host, and --port are required")
 	}
 
 	bd, err := exec.LookPath("bd")
 	if err != nil {
+		tracef("main: exec.LookPath(\"bd\") failed: %v", err)
 		log.Fatalf("could not find 'bd' on PATH: %v", err)
 	}
+	tracef("main: resolved bd binary to %s", bd)
 
 	absDir, err := filepath.Abs(*dir)
 	if err != nil {
+		tracef("main: filepath.Abs(%q) failed: %v", *dir, err)
 		log.Fatalf("resolving dir: %v", err)
 	}
+	tracef("main: absDir=%s", absDir)
 	if err := os.MkdirAll(absDir, 0o755); err != nil {
+		tracef("main: os.MkdirAll(%q) failed: %v", absDir, err)
 		log.Fatalf("creating dir: %v", err)
 	}
 
 	if err := runInit(bd, absDir, *host, *port); err != nil {
+		tracef("main: runInit failed: %v", err)
 		log.Fatalf("bd init failed: %v", err)
 	}
 
 	gofakeit.Seed(0) // 0 = random seed
 	fmt.Printf("Initialized beads repo at %s (dolt sql-server %s:%d)\n", absDir, *host, *port)
 
-	kind := randomKind()
+	kind := "issue"
 	title := gofakeit.Sentence(8)
+	tracef("main: chose kind=%q title=%q", kind, title)
 	epicID, totals, err := buildEpicTree(bd, absDir, kind, title)
 	if err != nil {
+		tracef("main: buildEpicTree failed: %v (totals so far: %+v)", err, totals)
 		log.Fatalf("building epic tree: %v", err)
 	}
 	fmt.Printf("Built %s-kind epic tree rooted at %s: %d children, %d grandchildren (%d beads total)\n",
 		kind, epicID, totals.children, totals.grandchildren, totals.beads)
-}
-
-func randomKind() string {
-	if gofakeit.Bool() {
-		return "wisp"
-	}
-	return "issue"
 }
 
 type treeTotals struct {
@@ -98,20 +105,29 @@ type treeTotals struct {
 func buildEpicTree(bd, dir, kind, epicTitle string) (string, treeTotals, error) {
 	var totals treeTotals
 
+	tracef("buildEpicTree: creating epic kind=%q title=%q", kind, epicTitle)
 	epicID, err := createEpic(bd, dir, kind, epicTitle)
 	if err != nil {
+		tracef("buildEpicTree: createEpic failed: %v", err)
 		return "", totals, fmt.Errorf("epic: %w", err)
 	}
 	totals.beads++
+	tracef("buildEpicTree: epic created: %s", epicID)
 
 	const numChildren = 5
 	children := make([]string, numChildren)
 	for i := 0; i < numChildren; i++ {
-		id, err := createBead(bd, dir, randomNonEpicType(), kind, gofakeit.Sentence(8))
+		ctype := randomNonEpicType()
+		ctitle := gofakeit.Sentence(8)
+		tracef("buildEpicTree: creating child %d/%d type=%q title=%q", i+1, numChildren, ctype, ctitle)
+		id, err := createBead(bd, dir, ctype, kind, ctitle)
 		if err != nil {
+			tracef("buildEpicTree: createBead (child %d) failed: %v", i, err)
 			return "", totals, fmt.Errorf("child %d: %w", i, err)
 		}
+		tracef("buildEpicTree: child %d created: %s; linking under epic %s", i, id, epicID)
 		if err := linkChild(bd, dir, epicID, id); err != nil {
+			tracef("buildEpicTree: linkChild (child %d %s -> %s) failed: %v", i, id, epicID, err)
 			return "", totals, fmt.Errorf("linking child %d to epic: %w", i, err)
 		}
 		children[i] = id
@@ -119,20 +135,28 @@ func buildEpicTree(bd, dir, kind, epicTitle string) (string, treeTotals, error) 
 		totals.beads++
 	}
 
-	// At least one child blocked: children[0] blocks children[1].
+	tracef("buildEpicTree: blocking child[1]=%s with child[0]=%s", children[1], children[0])
 	if err := linkBlocks(bd, dir, children[0], children[1]); err != nil {
+		tracef("buildEpicTree: linkBlocks (child[0] blocks child[1]) failed: %v", err)
 		return "", totals, fmt.Errorf("blocking child[1] with child[0]: %w", err)
 	}
 
 	for ci, childID := range children {
 		n := gofakeit.IntRange(10, 50)
+		tracef("buildEpicTree: grandchildren for child %d (%s): n=%d", ci, childID, n)
 		grandkids := make([]string, n)
 		for j := 0; j < n; j++ {
-			id, err := createBead(bd, dir, randomNonEpicType(), kind, gofakeit.Sentence(8))
+			gtype := randomNonEpicType()
+			gtitle := gofakeit.Sentence(8)
+			tracef("buildEpicTree: creating grandchild %d.%d type=%q title=%q", ci, j, gtype, gtitle)
+			id, err := createBead(bd, dir, gtype, kind, gtitle)
 			if err != nil {
+				tracef("buildEpicTree: createBead (grandchild %d.%d) failed: %v", ci, j, err)
 				return "", totals, fmt.Errorf("grandchild %d.%d: %w", ci, j, err)
 			}
+			tracef("buildEpicTree: grandchild %d.%d created: %s; linking under child %s", ci, j, id, childID)
 			if err := linkChild(bd, dir, childID, id); err != nil {
+				tracef("buildEpicTree: linkChild (grandchild %d.%d %s -> %s) failed: %v", ci, j, id, childID, err)
 				return "", totals, fmt.Errorf("linking grandchild %d.%d: %w", ci, j, err)
 			}
 			grandkids[j] = id
@@ -140,11 +164,10 @@ func buildEpicTree(bd, dir, kind, epicTitle string) (string, treeTotals, error) 
 			totals.beads++
 		}
 
-		// At least 5 blocked: have each of the first 5 grandchildren blocked
-		// by a sibling further down the list. The (j+5) offset is safe because
-		// n >= 10 by construction.
 		for j := 0; j < 5; j++ {
+			tracef("buildEpicTree: blocking grandkids[%d]=%s with grandkids[%d]=%s (subtree %d)", j, grandkids[j], j+5, grandkids[j+5], ci)
 			if err := linkBlocks(bd, dir, grandkids[j+5], grandkids[j]); err != nil {
+				tracef("buildEpicTree: linkBlocks (grandchild %d.%d) failed: %v", ci, j, err)
 				return "", totals, fmt.Errorf("blocking grandchild %d.%d: %w", ci, j, err)
 			}
 		}
@@ -159,20 +182,26 @@ func randomNonEpicType() string {
 }
 
 func runInit(bd, dir, host string, port int) error {
-	cmd := exec.Command(
-		bd,
+	args := []string{
 		"init",
 		"--server",
 		"--external",
 		"--non-interactive",
 		"--server-host", host,
 		"--server-port", strconv.Itoa(port),
-	)
+	}
+	tracef("runInit: dir=%s cmd=%s %s", dir, bd, strings.Join(args, " "))
+	cmd := exec.Command(bd, args...)
 	cmd.Dir = dir
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 	cmd.Stdin = os.Stdin
-	return cmd.Run()
+	if err := cmd.Run(); err != nil {
+		tracef("runInit: bd init failed: %v", err)
+		return err
+	}
+	tracef("runInit: bd init succeeded")
+	return nil
 }
 
 // createEpic creates an epic bead with a long description and 50 labels, then
@@ -188,9 +217,11 @@ func createEpic(bd, dir, kind, title string) (string, error) {
 // "wisp". Returns the new bead's ID.
 func createBead(bd, dir, beadType, kind, title string) (string, error) {
 	if beadType == "epic" {
+		tracef("createBead: rejecting beadType=epic")
 		return "", fmt.Errorf("createBead does not create epics; use createEpic")
 	}
 	if _, ok := nonEpicTypes[beadType]; !ok {
+		tracef("createBead: unsupported beadType=%q", beadType)
 		return "", fmt.Errorf("unsupported bead type %q (want bug|feature|task|chore|decision)", beadType)
 	}
 	return createBeadOfType(bd, dir, beadType, kind, title)
@@ -214,6 +245,8 @@ func createBeadOfType(bd, dir, beadType, kind, title string) (string, error) {
 	if kind == "wisp" {
 		args = append(args, "--ephemeral")
 	}
+	tracef("createBeadOfType: dir=%s cmd=%s %s (desc len=%d, labels=%d)",
+		dir, bd, strings.Join(args, " "), len(description), len(labels))
 
 	cmd := exec.Command(bd, args...)
 	cmd.Dir = dir
@@ -221,19 +254,24 @@ func createBeadOfType(bd, dir, beadType, kind, title string) (string, error) {
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
+		tracef("createBeadOfType: bd create failed: %v (stdout=%q)", err, string(out))
 		return "", fmt.Errorf("bd create: %w", err)
 	}
 	id := strings.TrimSpace(string(out))
 	if id == "" {
+		tracef("createBeadOfType: bd create returned empty stdout")
 		return "", fmt.Errorf("bd create returned no issue ID")
 	}
+	tracef("createBeadOfType: created bead %s; adding %d comments", id, numComments)
 
 	for i := 0; i < numComments; i++ {
 		text := fakeComment()
 		if err := addComment(bd, dir, id, text); err != nil {
+			tracef("createBeadOfType: addComment %d/%d for %s failed: %v", i+1, numComments, id, err)
 			return "", fmt.Errorf("adding comment %d/%d: %w", i+1, numComments, err)
 		}
 	}
+	tracef("createBeadOfType: finished comments for %s", id)
 	return id, nil
 }
 
@@ -254,25 +292,29 @@ func linkBlocks(bd, dir, blockerID, blockedID string) error {
 // `bd dep add <issue-id> <depends-on-id> --type <depType>`, where the first
 // argument is the dependent side and the second is the dependency target.
 func addDep(bd, dir, issueID, dependsOnID, depType string) error {
-	cmd := exec.Command(bd, "dep", "add", issueID, dependsOnID, "--type", depType)
+	args := []string{"dep", "add", issueID, dependsOnID, "--type", depType}
+	tracef("addDep: dir=%s cmd=%s %s", dir, bd, strings.Join(args, " "))
+	cmd := exec.Command(bd, args...)
 	cmd.Dir = dir
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
 	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%w: %s", err, stderr.String())
+		tracef("addDep: failed: %v (issue=%s dependsOn=%s type=%s)", err, issueID, dependsOnID, depType)
+		return err
 	}
 	return nil
 }
 
 func addComment(bd, dir, id, text string) error {
+	tracef("addComment: dir=%s cmd=%s comment %s --stdin (text len=%d)", dir, bd, id, len(text))
 	cmd := exec.Command(bd, "comment", id, "--stdin")
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(text)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("%w: %s", err, stderr.String())
+		tracef("addComment: failed for %s: %v", id, err)
+		return err
 	}
 	return nil
 }
